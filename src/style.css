@@ -121,6 +121,33 @@ body {
   border-color: var(--sky);
 }
 
+.online-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.room-input {
+  flex: 1;
+  min-width: 150px;
+  background: rgba(7, 11, 20, 0.85);
+  color: var(--text);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 0.82rem;
+}
+
+.net-status {
+  font-size: 0.78rem;
+  color: var(--cyan);
+}
+
 .hud-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

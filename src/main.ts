@@ -9,6 +9,7 @@ import {
   getTickIntervalMs,
   stepGame,
 } from './logic.ts';
+import { RoomNetwork } from './network.ts';
 import { spawnBurst, stepParticles } from './particles.ts';
 import { renderGame } from './renderer.ts';
 import { loadHighScore, loadSettings, saveHighScore, saveSettings } from './storage.ts';
@@ -18,6 +19,7 @@ import type {
   GameMode,
   GameState,
   Particle,
+  PlayMode,
   StepEvent,
   UserSettings,
   WallMode,
@@ -33,15 +35,21 @@ function mustGetEl<T extends HTMLElement>(id: string): T {
 
 const canvas = mustGetEl<HTMLCanvasElement>('game-canvas');
 const rawCtx = canvas.getContext('2d');
-if (!rawCtx) {
-  throw new Error('Could not initialize 2D canvas context');
-}
+if (!rawCtx) throw new Error('Could not initialize 2D canvas context');
 const ctx: CanvasRenderingContext2D = rawCtx;
 
+const playModeSelect = mustGetEl<HTMLSelectElement>('play-mode-select');
 const modeSelect = mustGetEl<HTMLSelectElement>('mode-select');
 const difficultySelect = mustGetEl<HTMLSelectElement>('difficulty-select');
 const wallSelect = mustGetEl<HTMLSelectElement>('wall-select');
 const muteBtn = mustGetEl<HTMLButtonElement>('mute-btn');
+const onlineBar = mustGetEl<HTMLElement>('online-bar');
+const hostBtn = mustGetEl<HTMLButtonElement>('host-btn');
+const joinBtn = mustGetEl<HTMLButtonElement>('join-btn');
+const copyLinkBtn = mustGetEl<HTMLButtonElement>('copy-link-btn');
+const roomInput = mustGetEl<HTMLInputElement>('room-input');
+const netStatus = mustGetEl<HTMLElement>('net-status');
+
 const scoreVal = mustGetEl<HTMLElement>('score-val');
 const bestVal = mustGetEl<HTMLElement>('best-val');
 const comboVal = mustGetEl<HTMLElement>('combo-val');
@@ -60,10 +68,12 @@ const phaseBtn = mustGetEl<HTMLButtonElement>('phase-btn');
 const pauseBtn = mustGetEl<HTMLButtonElement>('pause-btn');
 
 let settings: UserSettings = loadSettings();
+let playMode: PlayMode = 'solo';
 const sound = new SoundEngine(settings.muted);
 let highScore = loadHighScore(settings.mode);
 let state: GameState = createInitialState({
   mode: settings.mode,
+  playMode,
   difficulty: settings.difficulty,
   wallMode: settings.wallMode,
 });
@@ -72,20 +82,56 @@ let shakeAmount = 0;
 let accumulatorMs = 0;
 let lastFrameMs = performance.now();
 
+const network = new RoomNetwork({
+  onStatus: (text, connected) => {
+    netStatus.textContent = text;
+    if (connected && network.getRole() === 'host') {
+      resetGame(true);
+      network.sendState(state);
+    }
+  },
+  onRemoteInput: (msg) => {
+    if (network.getRole() !== 'host') return;
+    if (msg.type === 'dir') {
+      state = enqueueDirection(state, msg.dir, 'p2');
+    } else if (msg.type === 'phase') {
+      const next = activatePhase(state, 'p2');
+      if (next !== state) {
+        state = next;
+        handleEvents(state.lastEvents);
+      }
+    }
+  },
+  onRemoteState: (remoteState) => {
+    if (network.getRole() !== 'guest') return;
+    state = remoteState;
+    handleEvents(state.lastEvents);
+    syncHudAndOverlay();
+  },
+});
+
 function syncSettingsControls(): void {
+  playModeSelect.value = playMode;
   modeSelect.value = settings.mode;
   difficultySelect.value = settings.difficulty;
   wallSelect.value = settings.wallMode;
   muteBtn.textContent = settings.muted ? 'Sound: Off' : 'Sound: On';
+  onlineBar.classList.toggle('hidden', playMode !== 'online');
 }
 
 function handleEvents(events: readonly StepEvent[]): void {
   for (const ev of events) {
     switch (ev.type) {
       case 'eat': {
-        sound.playEat(ev.combo, ev.kind);
+        sound.playEat(ev.combo, ev.kind === 'fragment' ? 'core' : ev.kind);
         const color =
-          ev.kind === 'chrono' ? '#fbbf24' : ev.kind === 'trim' ? '#c084fc' : '#34d399';
+          ev.kind === 'chrono'
+            ? '#fbbf24'
+            : ev.kind === 'trim'
+              ? '#c084fc'
+              : ev.kind === 'fragment'
+                ? '#f472b6'
+                : '#34d399';
         particles.push(...spawnBurst(ev.pos, color, 14));
         break;
       }
@@ -98,6 +144,12 @@ function handleEvents(events: readonly StepEvent[]): void {
       case 'phase_start': {
         sound.playPhase();
         particles.push(...spawnBurst(ev.pos, '#7df9ff', 16));
+        break;
+      }
+      case 'snake_died': {
+        sound.playGameOver();
+        shakeAmount = 7;
+        particles.push(...spawnBurst(ev.pos, '#f43f5e', 20));
         break;
       }
       case 'obstacle_solid': {
@@ -123,28 +175,32 @@ function handleEvents(events: readonly StepEvent[]): void {
 }
 
 function syncHudAndOverlay(): void {
-  scoreVal.textContent = String(state.score);
+  const p1 = state.snakes[0];
+  const p2 = state.snakes[1];
+  scoreVal.textContent = p2 ? `${p1?.score ?? 0} | ${p2.score}` : String(p1?.score ?? 0);
   bestVal.textContent = String(highScore);
-  comboVal.textContent = `×${state.combo}`;
+
+  const activeSnake = network.getRole() === 'guest' && p2 ? p2 : p1;
+  comboVal.textContent = `×${activeSnake?.combo ?? 1}`;
   const comboPct =
-    state.maxComboTicks > 0
-      ? Math.round((state.comboTicksRemaining / state.maxComboTicks) * 100)
+    state.maxComboTicks > 0 && activeSnake
+      ? Math.round((activeSnake.comboTicksRemaining / state.maxComboTicks) * 100)
       : 0;
   comboFill.style.width = `${comboPct}%`;
 
   const isChrono = state.config.mode === 'chrono';
   phaseCard.classList.toggle('is-hidden', !isChrono);
-  const isPhasing = state.phaseTicksRemaining > 0;
-  const phaseReady = isChrono && !isPhasing && state.phaseEnergy >= PHASE_COST;
+  const phaseTicks = activeSnake?.phaseTicksRemaining ?? 0;
+  const phaseEnergy = activeSnake?.phaseEnergy ?? 0;
+  const isPhasing = phaseTicks > 0;
+  const phaseReady = isChrono && !isPhasing && phaseEnergy >= PHASE_COST;
   phaseCard.classList.toggle('phase-ready', phaseReady);
   phaseCard.classList.toggle('phase-active', isPhasing);
 
-  phaseVal.textContent = isPhasing
-    ? `GHOST (${state.phaseTicksRemaining})`
-    : `${state.phaseEnergy}%`;
+  phaseVal.textContent = isPhasing ? `GHOST (${phaseTicks})` : `${phaseEnergy}%`;
   const phasePct = isPhasing
-    ? Math.round((state.phaseTicksRemaining / PHASE_DURATION_TICKS) * 100)
-    : state.phaseEnergy;
+    ? Math.round((phaseTicks / PHASE_DURATION_TICKS) * 100)
+    : phaseEnergy;
   phaseFill.style.width = `${Math.min(100, Math.max(0, phasePct))}%`;
 
   dilationPill.classList.toggle('hidden', state.dilationTicksRemaining <= 0);
@@ -157,34 +213,41 @@ function syncHudAndOverlay(): void {
   }
 
   overlay.classList.remove('hidden');
-  overlayKicker.textContent = isChrono ? 'CHRONO MODE' : 'CLASSIC MODE';
+  overlayKicker.textContent =
+    playMode === 'solo'
+      ? isChrono
+        ? 'CHRONO MODE'
+        : 'CLASSIC MODE'
+      : playMode === 'local2p'
+        ? 'LOCAL 2P ARENA'
+        : 'ONLINE P2P ARENA';
 
   if (state.status === 'ready') {
     overlayTitle.textContent = 'CHRONO SERPENT';
-    overlayDesc.textContent = isChrono
-      ? 'Chain cores for combo multipliers, warp through linked portals, and press Shift to ghost-phase.'
-      : 'Classic arcade rules: eat cores, dodge walls and your own tail, and chase a high score.';
+    overlayDesc.textContent =
+      playMode === 'local2p'
+        ? 'P1 Cyber Viper (WASD + Left Shift) vs P2 Plasma Dragon (Arrows + /). Hit a rival body and you shatter into Bio-Fragments!'
+        : 'Chain Plasma Cells for combos, warp through portals, and press Shift to Ghost-Phase.';
     primaryBtn.textContent = 'Start Game';
     restartBtn.classList.add('hidden');
   } else if (state.status === 'paused') {
     overlayTitle.textContent = 'PAUSED';
-    overlayDesc.textContent = 'Take a breather. Press Space, P, or Resume to continue.';
+    overlayDesc.textContent = 'Press Space, P, or Resume to continue.';
     primaryBtn.textContent = 'Resume';
     restartBtn.classList.remove('hidden');
   } else if (state.status === 'won') {
-    overlayTitle.textContent = 'BOARD CLEARED!';
-    overlayDesc.textContent = `Incredible run! Final score: ${state.score}.`;
+    const winner = state.snakes.find((s) => s.id === state.winnerId);
+    overlayTitle.textContent = winner ? `${winner.name.toUpperCase()} WINS!` : 'BOARD CLEARED!';
+    overlayDesc.textContent = p2
+      ? `P1: ${p1?.score ?? 0} pts • P2: ${p2.score} pts`
+      : `Final score: ${p1?.score ?? 0}`;
     primaryBtn.textContent = 'Play Again';
     restartBtn.classList.add('hidden');
   } else {
-    const reasonText =
-      state.deathReason === 'wall'
-        ? 'Collided with the arena wall.'
-        : state.deathReason === 'obstacle'
-          ? 'Shattered against a barrier.'
-          : 'Tangled into your own tail.';
     overlayTitle.textContent = 'GAME OVER';
-    overlayDesc.textContent = `${reasonText} Final score: ${state.score} • Best: ${highScore}`;
+    overlayDesc.textContent = p2
+      ? `Both snakes fell! P1: ${p1?.score ?? 0} • P2: ${p2.score}`
+      : `Final score: ${p1?.score ?? 0} • Best: ${highScore}`;
     primaryBtn.textContent = 'Play Again';
     restartBtn.classList.remove('hidden');
   }
@@ -194,6 +257,7 @@ function resetGame(autoStart = false): void {
   highScore = loadHighScore(settings.mode);
   const initial = createInitialState({
     mode: settings.mode,
+    playMode,
     difficulty: settings.difficulty,
     wallMode: settings.wallMode,
   });
@@ -202,36 +266,51 @@ function resetGame(autoStart = false): void {
   shakeAmount = 0;
   accumulatorMs = 0;
   syncHudAndOverlay();
+  if (network.getRole() === 'host') {
+    network.sendState(state);
+  }
 }
 
 function startOrResume(): void {
+  if (network.getRole() === 'guest') return;
   if (state.status === 'ready' || state.status === 'paused') {
     state = { ...state, status: 'playing' };
     syncHudAndOverlay();
+    network.sendState(state);
   } else if (state.status === 'gameover' || state.status === 'won') {
     resetGame(true);
   }
 }
 
 function togglePause(): void {
+  if (network.getRole() === 'guest') return;
   if (state.status === 'playing') {
     state = { ...state, status: 'paused' };
     syncHudAndOverlay();
+    network.sendState(state);
   } else if (state.status === 'paused' || state.status === 'ready') {
     startOrResume();
   }
 }
 
-function handleDirectionInput(dir: Direction): void {
+function handleDirectionInput(dir: Direction, playerId = 'p1'): void {
+  if (network.getRole() === 'guest') {
+    network.sendInput({ type: 'dir', dir });
+    return;
+  }
   if (state.status === 'ready') {
     state = { ...state, status: 'playing' };
   }
-  state = enqueueDirection(state, dir);
+  state = enqueueDirection(state, dir, playerId);
   syncHudAndOverlay();
 }
 
-function triggerPhaseShift(): void {
-  const next = activatePhase(state);
+function triggerPhaseShift(playerId = 'p1'): void {
+  if (network.getRole() === 'guest') {
+    network.sendInput({ type: 'phase' });
+    return;
+  }
+  const next = activatePhase(state, playerId);
   if (next !== state) {
     state = next;
     handleEvents(state.lastEvents);
@@ -239,31 +318,48 @@ function triggerPhaseShift(): void {
   }
 }
 
-const KEY_TO_DIRECTION: Record<string, Direction> = {
-  ArrowUp: 'up',
+const WASD_DIR: Record<string, Direction> = {
   w: 'up',
   W: 'up',
-  ArrowDown: 'down',
   s: 'down',
   S: 'down',
-  ArrowLeft: 'left',
   a: 'left',
   A: 'left',
-  ArrowRight: 'right',
   d: 'right',
   D: 'right',
 };
 
+const ARROW_DIR: Record<string, Direction> = {
+  ArrowUp: 'up',
+  ArrowDown: 'down',
+  ArrowLeft: 'left',
+  ArrowRight: 'right',
+};
+
 window.addEventListener('keydown', (event) => {
-  const dir = KEY_TO_DIRECTION[event.key];
-  if (dir) {
+  const wasd = WASD_DIR[event.key];
+  if (wasd) {
     event.preventDefault();
-    handleDirectionInput(dir);
+    handleDirectionInput(wasd, 'p1');
     return;
   }
+
+  const arrow = ARROW_DIR[event.key];
+  if (arrow) {
+    event.preventDefault();
+    const targetPlayer = playMode === 'local2p' ? 'p2' : 'p1';
+    handleDirectionInput(arrow, targetPlayer);
+    return;
+  }
+
   if (event.key === 'Shift') {
     event.preventDefault();
-    triggerPhaseShift();
+    triggerPhaseShift('p1');
+    return;
+  }
+  if (event.key === '/' && playMode === 'local2p') {
+    event.preventDefault();
+    triggerPhaseShift('p2');
     return;
   }
   if (event.key === ' ' || event.key === 'p' || event.key === 'P') {
@@ -278,51 +374,28 @@ window.addEventListener('keydown', (event) => {
   }
   if (event.key === 'r' || event.key === 'R') {
     event.preventDefault();
-    resetGame(true);
+    if (network.getRole() !== 'guest') resetGame(true);
   }
 });
 
 for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-dir]')) {
   btn.addEventListener('click', () => {
     const dir = btn.dataset.dir as Direction | undefined;
-    if (dir) handleDirectionInput(dir);
+    if (dir) handleDirectionInput(dir, 'p1');
   });
 }
-
-let touchStartX = 0;
-let touchStartY = 0;
-canvas.addEventListener(
-  'touchstart',
-  (event) => {
-    const touch = event.touches[0];
-    if (!touch) return;
-    touchStartX = touch.clientX;
-    touchStartY = touch.clientY;
-  },
-  { passive: true },
-);
-
-canvas.addEventListener(
-  'touchend',
-  (event) => {
-    const touch = event.changedTouches[0];
-    if (!touch) return;
-    const dx = touch.clientX - touchStartX;
-    const dy = touch.clientY - touchStartY;
-    if (Math.abs(dx) < 20 && Math.abs(dy) < 20) return;
-    if (Math.abs(dx) > Math.abs(dy)) {
-      handleDirectionInput(dx > 0 ? 'right' : 'left');
-    } else {
-      handleDirectionInput(dy > 0 ? 'down' : 'up');
-    }
-  },
-  { passive: true },
-);
 
 primaryBtn.addEventListener('click', startOrResume);
 restartBtn.addEventListener('click', () => resetGame(true));
 pauseBtn.addEventListener('click', togglePause);
-phaseBtn.addEventListener('click', triggerPhaseShift);
+phaseBtn.addEventListener('click', () => triggerPhaseShift('p1'));
+
+playModeSelect.addEventListener('change', () => {
+  playMode = playModeSelect.value as PlayMode;
+  if (playMode !== 'online') network.disconnect();
+  syncSettingsControls();
+  resetGame(false);
+});
 
 modeSelect.addEventListener('change', () => {
   settings = { ...settings, mode: modeSelect.value as GameMode };
@@ -350,19 +423,48 @@ muteBtn.addEventListener('click', () => {
   syncSettingsControls();
 });
 
+hostBtn.addEventListener('click', () => {
+  const id = network.hostRoom();
+  roomInput.value = id;
+  copyLinkBtn.classList.remove('hidden');
+});
+
+joinBtn.addEventListener('click', () => {
+  network.joinRoom(roomInput.value);
+});
+
+copyLinkBtn.addEventListener('click', () => {
+  const url = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(
+    network.getRoomId(),
+  )}`;
+  void navigator.clipboard?.writeText(url);
+  netStatus.textContent = 'Invite link copied!';
+});
+
+const urlRoom = new URLSearchParams(window.location.search).get('room');
+if (urlRoom) {
+  playMode = 'online';
+  roomInput.value = urlRoom;
+  network.joinRoom(urlRoom);
+}
+
 function frameLoop(nowMs: number): void {
   const dtMs = Math.min(100, Math.max(0, nowMs - lastFrameMs));
   lastFrameMs = nowMs;
 
-  if (state.status === 'playing') {
+  if (state.status === 'playing' && network.getRole() !== 'guest') {
     accumulatorMs += dtMs;
     const interval = getTickIntervalMs(state);
     while (accumulatorMs >= interval && state.status === 'playing') {
       accumulatorMs -= interval;
       state = stepGame(state);
       handleEvents(state.lastEvents);
-      if (state.score > highScore) {
-        highScore = saveHighScore(settings.mode, state.score);
+      const topScore = Math.max(...state.snakes.map((s) => s.score), 0);
+      if (topScore > highScore) {
+        highScore = saveHighScore(settings.mode, topScore);
+      }
+      if (network.getRole() === 'host') {
+        network.sendState(state);
       }
     }
     syncHudAndOverlay();

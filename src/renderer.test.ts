@@ -17,6 +17,6 @@ describe('getSegmentStyle', () => {
 
     const phasedHead = getSegmentStyle(0, 5, true);
     expect(phasedHead.alpha).toBeLessThan(1);
-    expect(phasedHead.color).toBe('#7df9ff');
+    expect(phasedHead.color).toBe('#a5f3fc');
   });
 });
