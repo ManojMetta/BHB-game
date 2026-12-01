@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Chrono Serpent — Tactical Snake</title>
+  </head>
+  <body>
+    <main class="app-shell">
+      <header class="top-bar">
+        <div class="brand">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <h1>CHRONO SERPENT</h1>
+        </div>
+        <div class="settings-bar" aria-label="Game settings">
+          <label class="control-chip">
+            <span>Mode</span>
+            <select id="mode-select" aria-label="Game Mode">
+              <option value="chrono">Chrono</option>
+              <option value="classic">Classic</option>
+            </select>
+          </label>
+          <label class="control-chip">
+            <span>Speed</span>
+            <select id="difficulty-select" aria-label="Difficulty">
+              <option value="easy">Easy</option>
+              <option value="normal">Normal</option>
+              <option value="hard">Hard</option>
+            </select>
+          </label>
+          <label class="control-chip">
+            <span>Walls</span>
+            <select id="wall-select" aria-label="Wall Mode">
+              <option value="classic">Solid</option>
+              <option value="wrap">Wrap</option>
+            </select>
+          </label>
+          <button id="mute-btn" class="icon-btn" type="button" aria-label="Toggle Sound">
+            Sound: On
+          </button>
+        </div>
+      </header>
+
+      <section class="hud-grid" aria-label="Game status">
+        <div class="hud-card">
+          <span class="hud-label">SCORE</span>
+          <strong id="score-val" class="hud-value">0</strong>
+        </div>
+        <div class="hud-card">
+          <span class="hud-label">BEST</span>
+          <strong id="best-val" class="hud-value">0</strong>
+        </div>
+        <div class="hud-card">
+          <div class="hud-row">
+            <span class="hud-label">COMBO</span>
+            <strong id="combo-val" class="hud-badge">×1</strong>
+          </div>
+          <div class="meter-track" aria-hidden="true">
+            <div id="combo-fill" class="meter-fill meter-combo"></div>
+          </div>
+        </div>
+        <div id="phase-card" class="hud-card">
+          <div class="hud-row">
+            <span class="hud-label">PHASE [SHIFT]</span>
+            <strong id="phase-val" class="hud-badge">0%</strong>
+          </div>
+          <div class="meter-track" aria-hidden="true">
+            <div id="phase-fill" class="meter-fill meter-phase"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="board-stage">
+        <div class="canvas-frame">
+          <canvas
+            id="game-canvas"
+            width="528"
+            height="528"
+            aria-label="Chrono Serpent game board"
+          ></canvas>
+
+          <div id="dilation-pill" class="status-pill hidden">TIME DILATION</div>
+
+          <div id="board-overlay" class="overlay" role="dialog" aria-live="polite">
+            <div class="overlay-card">
+              <p id="overlay-kicker" class="overlay-kicker">CHRONO MODE</p>
+              <h2 id="overlay-title">CHRONO SERPENT</h2>
+              <p id="overlay-desc" class="overlay-desc">
+                Chain cores for combo multipliers, warp through linked portals, and press Shift to
+                ghost-phase through yourself and obstacles.
+              </p>
+
+              <ul class="legend" aria-label="Pickup guide">
+                <li><span class="swatch swatch-core"></span>Energy Core (+10, +25% Phase)</li>
+                <li><span class="swatch swatch-chrono"></span>Chrono Fruit (+30, Slow Time)</li>
+                <li><span class="swatch swatch-trim"></span>Trim Shard (+15, Shed Tail -2)</li>
+                <li><span class="swatch swatch-portal"></span>Quantum Portals (Warp)</li>
+              </ul>
+
+              <div class="overlay-actions">
+                <button id="primary-btn" class="primary-btn" type="button">Start Game</button>
+                <button id="restart-btn" class="secondary-btn hidden" type="button">Restart</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <footer class="controls-footer">
+        <p class="key-hints">
+          <kbd>Arrows</kbd> / <kbd>WASD</kbd> Steer &nbsp;•&nbsp;
+          <kbd>Shift</kbd> Ghost Phase &nbsp;•&nbsp;
+          <kbd>Space</kbd> / <kbd>P</kbd> Pause &nbsp;•&nbsp;
+          <kbd>R</kbd> Restart
+        </p>
+
+        <div class="touch-controls" aria-label="On-screen controls">
+          <div class="dpad">
+            <button class="dpad-btn dpad-up" data-dir="up" type="button" aria-label="Move Up">
+              ▲
+            </button>
+            <button class="dpad-btn dpad-left" data-dir="left" type="button" aria-label="Move Left">
+              ◀
+            </button>
+            <button class="dpad-btn dpad-down" data-dir="down" type="button" aria-label="Move Down">
+              ▼
+            </button>
+            <button class="dpad-btn dpad-right" data-dir="right" type="button" aria-label="Move Right">
+              ▶
+            </button>
+          </div>
+          <div class="touch-actions">
+            <button id="phase-btn" class="action-btn" type="button">Phase Shift</button>
+            <button id="pause-btn" class="secondary-btn" type="button">Pause</button>
+          </div>
+        </div>
+      </footer>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
